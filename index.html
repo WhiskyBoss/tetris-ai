@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>俄羅斯方塊 AI Tetris AI｜落點搜尋與啟發式評估</title>
+<style>
+:root{--bg:#0c0f1a;--panel:#151a2e;--panel2:#1e2542;--ink:#edf0ff;--mut:#9aa3c7;--acc:#ffb454;--acc2:#5fd0ff;--bad:#ff6b7a;--line:#2c3557}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.55}
+header{padding:20px 16px 6px;max-width:1080px;margin:0 auto}
+h1{font-size:clamp(22px,4.5vw,34px);margin:0 0 4px}
+.sub{color:var(--mut);margin:0 0 6px;font-size:15px}
+main{max-width:1080px;margin:0 auto;padding:10px 16px 24px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:860px){main{grid-template-columns:auto 1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.playwrap{display:flex;gap:12px;justify-content:center;align-items:flex-start}
+canvas{display:block;border-radius:10px;background:#0a0d18;touch-action:none}
+#board{width:min(72vw,300px);aspect-ratio:1/2}
+#next{width:84px;aspect-ratio:84/300}
+.side{min-width:84px}
+.side h3{margin:0 0 6px;font-size:13px;color:var(--mut);letter-spacing:.1em}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 2px}
+button{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 14px;font-size:15px;cursor:pointer;min-height:42px}
+button:hover{border-color:var(--acc)}
+button.primary{background:var(--acc);color:#23160a;border-color:var(--acc);font-weight:700}
+button[aria-pressed="true"]{background:var(--acc2);color:#0a1c26;border-color:var(--acc2);font-weight:700}
+label.ctl{display:block;font-size:14px;color:var(--mut);margin:12px 0 2px}
+label.ctl b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+select{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:15px;min-height:42px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.stat .k{font-size:12px;color:var(--mut)}
+.stat .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}
+th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:600}
+.touch{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:12px}
+.touch button{font-size:19px;padding:12px 0}
+#status{margin-top:10px;color:var(--acc2);min-height:24px;font-size:15px}
+.note{color:var(--mut);font-size:14px}
+footer{max-width:1080px;margin:0 auto;padding:0 16px 28px;color:var(--mut);font-size:13px}
+</style>
+</head>
+<body>
+<header>
+<h1>🧱 俄羅斯方塊 AI</h1>
+<p class="sub">落點搜尋 AI：枚舉每一種旋轉與落點，用啟發式函數（聚合高度、消行、洞穴、凹凸度）評分，可開啟兩步前瞻（連下一塊一起算）。也可以切換成真人模式自己玩。</p>
+</header>
+<main>
+<section class="card">
+<div class="playwrap">
+<canvas id="board" width="300" height="600" aria-label="俄羅斯方塊棋盤"></canvas>
+<div class="side"><h3>下一塊 NEXT</h3><canvas id="next" width="84" height="300" aria-label="下一塊預覽"></canvas></div>
+</div>
+<div class="touch" id="touch">
+<button id="tLeft" aria-label="左移">◀</button>
+<button id="tRight" aria-label="右移">▶</button>
+<button id="tRot" aria-label="旋轉">⟳</button>
+<button id="tDown" aria-label="加速下落">▼</button>
+<button id="tDrop" aria-label="直接落下">⤓</button>
+</div>
+<div id="status" role="status"></div>
+</section>
+<section class="card">
+<div class="row">
+<button id="btnAI" aria-pressed="true">🤖 AI 自動玩</button>
+<button id="btnHuman" aria-pressed="false">🎮 真人模式</button>
+<button id="btnPause" class="primary">⏸ 暫停</button>
+<button id="btnReset">↺ 重新開始</button>
+</div>
+<div class="row">
+<label for="selDepth">搜尋深度</label>
+<select id="selDepth">
+<option value="1">1 步（只看當前塊）</option>
+<option value="2" selected>2 步（連下一塊前瞻）</option>
+</select>
+</div>
+<label class="ctl">AI 落子速度（每秒塊數）<b id="vSpeed">2</b></label>
+<input type="range" id="rngSpeed" min="1" max="30" step="1" value="2">
+<label class="ctl">權重：聚合高度（越低越好）<b id="vWHeight">-0.51</b></label>
+<input type="range" id="rngWHeight" min="-1.5" max="0" step="0.01" value="-0.51">
+<label class="ctl">權重：消行獎勵<b id="vWLines">0.76</b></label>
+<input type="range" id="rngWLines" min="0" max="3" step="0.01" value="0.76">
+<label class="ctl">權重：洞穴懲罰<b id="vWHoles">-0.36</b></label>
+<input type="range" id="rngWHoles" min="-2" max="0" step="0.01" value="-0.36">
+<label class="ctl">權重：凹凸度懲罰<b id="vWBump">-0.18</b></label>
+<input type="range" id="rngWBump" min="-1" max="0" step="0.01" value="-0.18">
+<div class="stats">
+<div class="stat"><div class="k">分數 SCORE</div><div class="v" id="stScore">0</div></div>
+<div class="stat"><div class="k">消行 LINES</div><div class="v" id="stLines">0</div></div>
+<div class="stat"><div class="k">等級 LEVEL</div><div class="v" id="stLevel">1</div></div>
+<div class="stat"><div class="k">已落子 PIECES</div><div class="v" id="stPieces">0</div></div>
+</div>
+<h3 style="margin:16px 0 0">AI 上一步評估明細</h3>
+<table><thead><tr><th>特徵</th><th>數值</th><th>權重</th><th>貢獻</th></tr></thead>
+<tbody id="evalBody"><tr><td colspan="4" style="text-align:left;color:var(--mut)">尚無落子</td></tr></tbody></table>
+<p class="note">玩法（真人模式）：← → 移動、↑ / X 旋轉、↓ 加速、空白鍵直接落下，或用棋盤下方觸控按鈕。方塊以 7-bag 隨機袋發牌（每 7 塊恰好各出現一次）。把洞穴懲罰拉到 0 試試看——AI 很快就會把自己埋掉，這正是啟發式權重的威力與脆弱之處。</p>
+</section>
+</main>
+<footer>
+<p>免責聲明：本頁為非營利的程式設計教學示範，與 Tetris 品牌及權利人無任何關聯；所有運算皆在本機瀏覽器執行，不蒐集任何資料。AI 評分權重採經典啟發式參數，僅供學習參考。</p>
+</footer>
+<script>
+"use strict";
+/* ================= 核心邏輯（純函數，可測試） =================
+   棋盤以位元遮罩表示：rows[y] 是 10-bit 整數，y=0 為最上排。
+   這讓落點搜尋（每步枚舉數十~上千個盤面）非常快。 */
+var W=10,H=20,FULL=(1<<W)-1;
+var SHAPES={
+  I:[[0,1],[1,1],[2,1],[3,1]],
+  O:[[0,0],[1,0],[0,1],[1,1]],
+  T:[[0,0],[1,0],[2,0],[1,1]],
+  S:[[1,0],[2,0],[0,1],[1,1]],
+  Z:[[0,0],[1,0],[1,1],[2,1]],
+  J:[[0,0],[0,1],[1,1],[2,1]],
+  L:[[2,0],[0,1],[1,1],[2,1]]
+};
+var TYPES=["I","O","T","S","Z","J","L"];
+var COLORS={I:"#39c6e8",O:"#f2c94c",T:"#b06ee8",S:"#57c96b",Z:"#e85d5d",J:"#4a7de8",L:"#e8913a"};
+var DEFAULT_WEIGHTS={height:-0.510066,lines:0.760666,holes:-0.35663,bumpiness:-0.184483};
+var LINE_SCORE=[0,100,300,500,800];
+
+function mulberry32(seed){var a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function emptyBoard(){var r=[];for(var i=0;i<H;i++)r.push(0);return r;}
+function normalize(cells){
+  var mx=Math.min.apply(null,cells.map(function(c){return c[0];}));
+  var my=Math.min.apply(null,cells.map(function(c){return c[1];}));
+  return cells.map(function(c){return[c[0]-mx,c[1]-my];})
+              .sort(function(a,b){return a[1]-b[1]||a[0]-b[0];});
+}
+function rotateCells(cells){return normalize(cells.map(function(c){return[-c[1],c[0]];}));}
+var ROTATIONS={};
+TYPES.forEach(function(t){
+  var seen={},list=[],cur=normalize(SHAPES[t]);
+  for(var i=0;i<4;i++){
+    var key=cur.map(function(c){return c.join(",");}).join(";");
+    if(!seen[key]){seen[key]=1;list.push(cur);}
+    cur=rotateCells(cur);
+  }
+  ROTATIONS[t]=list;
+});
+function cellsWidth(cells){return Math.max.apply(null,cells.map(function(c){return c[0];}))+1;}
+function cellsHeight(cells){return Math.max.apply(null,cells.map(function(c){return c[1];}))+1;}
+function collides(rows,cells,x,y){
+  for(var i=0;i<cells.length;i++){
+    var cx=x+cells[i][0],cy=y+cells[i][1];
+    if(cx<0||cx>=W||cy>=H)return true;
+    if(cy>=0&&(rows[cy]>>cx&1))return true;
+  }
+  return false;
+}
+/* 把方塊放上棋盤並消行，回傳新棋盤與消行數（不修改原棋盤） */
+function placeAndClear(rows,cells,x,y){
+  var nr=rows.slice(),i;
+  for(i=0;i<cells.length;i++){
+    var cy=y+cells[i][1];
+    if(cy<0)return null; /* 頂出棋盤 = 死亡落點 */
+    nr[cy]|=(1<<(x+cells[i][0]));
+  }
+  var kept=nr.filter(function(r){return r!==FULL;});
+  var lines=H-kept.length;
+  while(kept.length<H)kept.unshift(0);
+  return{rows:kept,lines:lines};
+}
+/* 枚舉某方塊在棋盤上的所有合法落點（旋轉 × 水平位置，垂直自由落下） */
+function placements(rows,type){
+  var out=[],rots=ROTATIONS[type];
+  for(var r=0;r<rots.length;r++){
+    var cells=rots[r],w=cellsWidth(cells);
+    for(var x=0;x<=W-w;x++){
+      var y=-cellsHeight(cells);
+      while(!collides(rows,cells,x,y+1))y++;
+      var res=placeAndClear(rows,cells,x,y);
+      if(res)out.push({type:type,rot:r,x:x,y:y,cells:cells,rows:res.rows,lines:res.lines});
+    }
+  }
+  return out;
+}
+/* 盤面特徵：聚合高度、洞穴、凹凸度、最高柱 */
+function features(rows){
+  var heights=[],holes=0,agg=0,bump=0,maxH=0,x,y;
+  for(x=0;x<W;x++){
+    var seen=false,h=0;
+    for(y=0;y<H;y++){
+      if(rows[y]>>x&1){if(!seen){seen=true;h=H-y;}}
+      else if(seen)holes++;
+    }
+    heights.push(h);agg+=h;if(h>maxH)maxH=h;
+  }
+  for(x=0;x<W-1;x++)bump+=Math.abs(heights[x]-heights[x+1]);
+  return{heights:heights,aggHeight:agg,holes:holes,bumpiness:bump,maxHeight:maxH};
+}
+function evaluate(rows,lines,weights){
+  var w=weights||DEFAULT_WEIGHTS,f=features(rows);
+  var score=w.height*f.aggHeight+w.lines*lines+w.holes*f.holes+w.bumpiness*f.bumpiness;
+  return{score:score,features:f,lines:lines};
+}
+/* AI 選落點：depth=2 時把下一塊的最佳回應也算進來 */
+function bestPlacement(rows,type,nextType,weights,depth){
+  var cands=placements(rows,type),best=null;
+  for(var i=0;i<cands.length;i++){
+    var p=cands[i],ev=evaluate(p.rows,p.lines,weights),total=ev.score,nextBest=null;
+    if(depth>=2&&nextType){
+      var nc=placements(p.rows,nextType);
+      if(nc.length===0)total-=1e6; /* 下一塊無處可放 = 死路 */
+      else{
+        var bs=-Infinity;
+        for(var j=0;j<nc.length;j++){
+          var s=evaluate(nc[j].rows,nc[j].lines,weights).score;
+          if(s>bs){bs=s;nextBest=nc[j];}
+        }
+        total+=bs;
+      }
+    }
+    if(!best||total>best.total)best={placement:p,eval:ev,total:total,nextBest:nextBest,candidates:cands.length};
+  }
+  return best;
+}
+/* 7-bag 發牌器 */
+function Bag(rng){this.rng=rng;this.queue=[];}
+Bag.prototype.refill=function(){
+  var bag=TYPES.slice();
+  for(var i=bag.length-1;i>0;i--){var j=Math.floor(this.rng()*(i+1));var t=bag[i];bag[i]=bag[j];bag[j]=t;}
+  this.queue=this.queue.concat(bag);
+};
+Bag.prototype.next=function(){if(this.queue.length<7)this.refill();return this.queue.shift();};
+Bag.prototype.peek=function(n){while(this.queue.length<n)this.refill();return this.queue.slice(0,n);};
+
+/* ================= 遊戲狀態 ================= */
+function createGame(seed){
+  var rng=mulberry32(seed==null?12345:seed);
+  var g={rows:emptyBoard(),colors:[],bag:new Bag(rng),score:0,lines:0,level:1,pieces:0,
+         over:false,current:null,lastEval:null,lastChoice:null};
+  for(var i=0;i<H;i++)g.colors.push(new Array(W).fill(null));
+  spawn(g);
+  return g;
+}
+function spawn(g){
+  var type=g.bag.next();
+  g.current={type:type,rot:0,cells:ROTATIONS[type][0],
+             x:Math.floor((W-cellsWidth(ROTATIONS[type][0]))/2),y:0};
+  while(g.current.y>-3&&collides(g.rows,g.current.cells,g.current.x,g.current.y))g.current.y--;
+  if(collides(g.rows,g.current.cells,g.current.x,g.current.y))g.over=true;
+}
+function lockCurrent(g){
+  var c=g.current,res=placeAndClear(g.rows,c.cells,c.x,c.y);
+  if(!res){g.over=true;return 0;}
+  c.cells.forEach(function(cell){g.colors[c.y+cell[1]][c.x+cell[0]]=COLORS[c.type];});
+  var placed=g.rows.slice();
+  c.cells.forEach(function(cell){placed[c.y+cell[1]]|=(1<<(c.x+cell[0]));});
+  g.colors=g.colors.filter(function(_,y){return placed[y]!==FULL;});
+  while(g.colors.length<H)g.colors.unshift(new Array(W).fill(null));
+  g.rows=res.rows;g.pieces++;
+  g.score+=LINE_SCORE[res.lines]*g.level;
+  g.lines+=res.lines;
+  g.level=1+Math.floor(g.lines/10);
+  spawn(g);
+  return res.lines;
+}
+function tryMove(g,dx,dy){
+  if(g.over||!g.current)return false;
+  var c=g.current;
+  if(collides(g.rows,c.cells,c.x+dx,c.y+dy))return false;
+  c.x+=dx;c.y+=dy;return true;
+}
+function tryRotate(g){
+  if(g.over||!g.current)return false;
+  var c=g.current,rots=ROTATIONS[c.type];
+  var nr=(c.rot+1)%rots.length,cells=rots[nr];
+  var kicks=[0,-1,1,-2,2];
+  for(var i=0;i<kicks.length;i++){
+    if(!collides(g.rows,cells,c.x+kicks[i],c.y)){c.rot=nr;c.cells=cells;c.x+=kicks[i];return true;}
+  }
+  return false;
+}
+function hardDrop(g){
+  if(g.over||!g.current)return 0;
+  var c=g.current,d=0;
+  while(!collides(g.rows,c.cells,c.x,c.y+1)){c.y++;d++;}
+  g.score+=d*2;
+  lockCurrent(g);
+  return d;
+}
+function tickGravity(g){
+  if(g.over||!g.current)return;
+  if(!tryMove(g,0,1))lockCurrent(g);
+}
+/* AI 走一步：選最佳落點並直接落下 */
+function aiStep(g,weights,depth){
+  if(g.over||!g.current)return null;
+  var next=g.bag.peek(1)[0];
+  var choice=bestPlacement(g.rows,g.current.type,next,weights,depth||1);
+  if(!choice){g.over=true;return null;}
+  g.lastEval=choice.eval;g.lastChoice=choice;
+  g.current.rot=choice.placement.rot;
+  g.current.cells=choice.placement.cells;
+  g.current.x=choice.placement.x;
+  g.current.y=choice.placement.y;
+  lockCurrent(g);
+  return choice;
+}
+
+/* ================= UI ================= */
+var $=function(id){return document.getElementById(id);};
+var game=createGame((Math.random()*1e9)|0);
+var mode="ai",playing=true;
+var boardCv=$("board"),nextCv=$("next");
+function ctxOf(cv){try{return cv&&cv.getContext?cv.getContext("2d"):null;}catch(e){return null;}}
+var bctx=ctxOf(boardCv),nctx=ctxOf(nextCv);
+function weightsFromUI(){
+  return{height:parseFloat($("rngWHeight").value),lines:parseFloat($("rngWLines").value),
+         holes:parseFloat($("rngWHoles").value),bumpiness:parseFloat($("rngWBump").value)};
+}
+function drawCell(ctx,x,y,s,color,ghost){
+  ctx.fillStyle=color;
+  ctx.globalAlpha=ghost?0.25:1;
+  ctx.fillRect(x*s+1,y*s+1,s-2,s-2);
+  ctx.globalAlpha=1;
+  if(!ghost){ctx.fillStyle="rgba(255,255,255,.28)";ctx.fillRect(x*s+1,y*s+1,s-2,4);}
+}
+function draw(){
+  if(bctx){
+    var s=30,x,y;
+    bctx.fillStyle="#0a0d18";bctx.fillRect(0,0,300,600);
+    bctx.strokeStyle="rgba(120,135,200,.12)";bctx.lineWidth=1;
+    for(x=1;x<W;x++){bctx.beginPath();bctx.moveTo(x*s,0);bctx.lineTo(x*s,600);bctx.stroke();}
+    for(y=1;y<H;y++){bctx.beginPath();bctx.moveTo(0,y*s);bctx.lineTo(300,y*s);bctx.stroke();}
+    for(y=0;y<H;y++)for(x=0;x<W;x++)
+      if(game.rows[y]>>x&1)drawCell(bctx,x,y,s,game.colors[y][x]||"#5a6bb0",false);
+    if(game.current&&!game.over){
+      var c=game.current,gy=c.y;
+      while(!collides(game.rows,c.cells,c.x,gy+1))gy++;
+      c.cells.forEach(function(cell){drawCell(bctx,c.x+cell[0],gy+cell[1],s,COLORS[c.type],true);});
+      c.cells.forEach(function(cell){if(c.y+cell[1]>=0)drawCell(bctx,c.x+cell[0],c.y+cell[1],s,COLORS[c.type],false);});
+    }
+    if(game.over){
+      bctx.fillStyle="rgba(5,6,12,.72)";bctx.fillRect(0,0,300,600);
+      bctx.fillStyle="#ff6b7a";bctx.font="bold 34px system-ui";bctx.textAlign="center";
+      bctx.fillText("GAME OVER",150,290);
+      bctx.fillStyle="#edf0ff";bctx.font="16px system-ui";
+      bctx.fillText("按「重新開始」再來一局",150,325);
+    }
+  }
+  if(nctx){
+    nctx.fillStyle="#0a0d18";nctx.fillRect(0,0,84,300);
+    game.bag.peek(5).forEach(function(t,i){
+      var cells=ROTATIONS[t][0],s=15;
+      var ox=(84-cellsWidth(cells)*s)/2,oy=12+i*58;
+      cells.forEach(function(cell){
+        nctx.fillStyle=COLORS[t];
+        nctx.fillRect(ox+cell[0]*s+1,oy+cell[1]*s+1,s-2,s-2);
+      });
+    });
+  }
+  $("stScore").textContent=game.score;
+  $("stLines").textContent=game.lines;
+  $("stLevel").textContent=game.level;
+  $("stPieces").textContent=game.pieces;
+  if(game.lastEval){
+    var w=weightsFromUI(),f=game.lastEval.features,ln=game.lastEval.lines;
+    var rowsHtml=[
+      ["聚合高度",f.aggHeight,w.height],["消行數",ln,w.lines],
+      ["洞穴數",f.holes,w.holes],["凹凸度",f.bumpiness,w.bumpiness]
+    ].map(function(r){
+      return "<tr><td>"+r[0]+"</td><td>"+r[1]+"</td><td>"+r[2].toFixed(2)+
+             "</td><td>"+(r[1]*r[2]).toFixed(2)+"</td></tr>";
+    }).join("");
+    rowsHtml+="<tr><td><b>總分</b></td><td></td><td></td><td><b>"+game.lastEval.score.toFixed(2)+"</b></td></tr>";
+    if(game.lastChoice)rowsHtml+="<tr><td>評估落點數</td><td>"+game.lastChoice.candidates+"</td><td></td><td></td></tr>";
+    $("evalBody").innerHTML=rowsHtml;
+  }
+}
+function setStatus(msg){$("status").textContent=msg;}
+function setMode(m){
+  mode=m;
+  $("btnAI").setAttribute("aria-pressed",m==="ai"?"true":"false");
+  $("btnHuman").setAttribute("aria-pressed",m==="human"?"true":"false");
+  setStatus(m==="ai"?"🤖 AI 自動遊玩中——調整權重看看它會不會自毀":"🎮 真人模式：方向鍵移動、↑ 旋轉、空白鍵落下");
+  draw();
+}
+function reset(seed){
+  game=createGame(seed==null?(Math.random()*1e9)|0:seed);
+  playing=true;$("btnPause").textContent="⏸ 暫停";
+  $("evalBody").innerHTML='<tr><td colspan="4" style="text-align:left;color:var(--mut)">尚無落子</td></tr>';
+  draw();
+}
+var aiAcc=0,gravAcc=0,lastTs=0;
+function loop(ts){
+  var dt=Math.min(100,ts-(lastTs||ts));lastTs=ts;
+  if(playing&&!game.over){
+    if(mode==="ai"){
+      aiAcc+=dt*parseFloat($("rngSpeed").value)/1000;
+      while(aiAcc>=1&&!game.over){aiAcc-=1;aiStep(game,weightsFromUI(),parseInt($("selDepth").value,10));}
+      if(game.over)setStatus("💀 AI 陣亡了！共落子 "+game.pieces+" 塊、消行 "+game.lines+"。調整權重或重新開始。");
+    }else{
+      gravAcc+=dt;
+      var interval=Math.max(60,800-(game.level-1)*70);
+      while(gravAcc>=interval&&!game.over){gravAcc-=interval;tickGravity(game);}
+      if(game.over)setStatus("💀 遊戲結束！分數 "+game.score);
+    }
+    draw();
+  }
+  if(window.requestAnimationFrame)window.requestAnimationFrame(loop);
+}
+$("btnAI").addEventListener("click",function(){setMode("ai");});
+$("btnHuman").addEventListener("click",function(){setMode("human");});
+$("btnPause").addEventListener("click",function(){
+  playing=!playing;this.textContent=playing?"⏸ 暫停":"▶ 繼續";draw();
+});
+$("btnReset").addEventListener("click",function(){reset();setStatus("↺ 新的一局開始");});
+[["rngSpeed","vSpeed",0],["rngWHeight","vWHeight",2],["rngWLines","vWLines",2],
+ ["rngWHoles","vWHoles",2],["rngWBump","vWBump",2]].forEach(function(cfg){
+  $(cfg[0]).addEventListener("input",function(){
+    $(cfg[1]).textContent=parseFloat(this.value).toFixed(cfg[2]);draw();
+  });
+});
+function humanAction(fn){if(mode!=="human")setMode("human");if(playing&&!game.over){fn();draw();}}
+$("tLeft").addEventListener("click",function(){humanAction(function(){tryMove(game,-1,0);});});
+$("tRight").addEventListener("click",function(){humanAction(function(){tryMove(game,1,0);});});
+$("tRot").addEventListener("click",function(){humanAction(function(){tryRotate(game);});});
+$("tDown").addEventListener("click",function(){humanAction(function(){if(tryMove(game,0,1))game.score+=1;});});
+$("tDrop").addEventListener("click",function(){humanAction(function(){hardDrop(game);});});
+document.addEventListener("keydown",function(e){
+  if(mode!=="human")return;
+  var k=e.key;
+  if(k==="ArrowLeft"){humanAction(function(){tryMove(game,-1,0);});e.preventDefault();}
+  else if(k==="ArrowRight"){humanAction(function(){tryMove(game,1,0);});e.preventDefault();}
+  else if(k==="ArrowUp"||k==="x"||k==="X"){humanAction(function(){tryRotate(game);});e.preventDefault();}
+  else if(k==="ArrowDown"){humanAction(function(){if(tryMove(game,0,1))game.score+=1;});e.preventDefault();}
+  else if(k===" "){humanAction(function(){hardDrop(game);});e.preventDefault();}
+});
+setMode("ai");draw();
+if(window.requestAnimationFrame)window.requestAnimationFrame(loop);
+else setInterval(function(){loop(Date.now());},50);
+
+window.__app={
+  W:W,H:H,TYPES:TYPES,SHAPES:SHAPES,ROTATIONS:ROTATIONS,DEFAULT_WEIGHTS:DEFAULT_WEIGHTS,
+  LINE_SCORE:LINE_SCORE,mulberry32:mulberry32,emptyBoard:emptyBoard,
+  normalize:normalize,rotateCells:rotateCells,collides:collides,
+  placeAndClear:placeAndClear,placements:placements,features:features,
+  evaluate:evaluate,bestPlacement:bestPlacement,Bag:Bag,
+  createGame:createGame,spawn:spawn,lockCurrent:lockCurrent,tryMove:tryMove,
+  tryRotate:tryRotate,hardDrop:hardDrop,tickGravity:tickGravity,aiStep:aiStep,
+  getGame:function(){return game;},getMode:function(){return mode;},
+  setMode:setMode,reset:reset,weightsFromUI:weightsFromUI
+};
+</script>
+</body>
+</html>
